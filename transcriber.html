@@ -121,6 +121,7 @@
   .banner.warn { background: var(--warn-bg); color: var(--warn-text); }
   .banner.ok { background: var(--ok-bg); color: var(--ok); }
   .hidden { display: none !important; }
+  .summary-box { white-space: pre-wrap; }
   .summary-box, .transcript-box {
     width: 100%; min-height: 90px; border-radius: 10px; border: 1px solid var(--border);
     background: transparent; color: var(--text); padding: 10px; font-size: 0.95rem;
@@ -657,9 +658,11 @@ async function createTranscriptJob(audioUrl, key) {
     speaker_labels: !!settings.speakers,
   };
   if (settings.summary) {
-    body.summarization = true;
-    body.summary_model = 'informative';
-    body.summary_type = 'paragraph';
+    // New summary request format. The old top-level summarization /
+    // summary_model / summary_type fields are now rejected by AssemblyAI.
+    body.speech_understanding = {
+      request: { summarization: { summary_type: 'paragraph', effort: 'medium' } },
+    };
   }
   const resp = await fetch(API_BASE + '/v2/transcript', {
     method: 'POST',
@@ -675,6 +678,14 @@ async function createTranscriptJob(audioUrl, key) {
   return data.id;
 }
 
+// Turns the new topic-by-topic summary into the plain text shown on screen.
+function summaryFromResult(data) {
+  const r = data.speech_understanding && data.speech_understanding.response &&
+    data.speech_understanding.response.summarization;
+  if (!r || !Array.isArray(r.summary)) return '';
+  return r.summary.map(t => [t.headline, t.text].filter(Boolean).join('\n')).join('\n\n');
+}
+
 function pollTranscript(id, key) {
   return new Promise((resolve, reject) => {
     const started = Date.now();
@@ -683,7 +694,7 @@ function pollTranscript(id, key) {
         const resp = await fetch(API_BASE + '/v2/transcript/' + id, { headers: { authorization: key } });
         if (!resp.ok) { reject(new Error('Status check failed (status ' + resp.status + ').')); return; }
         const data = await resp.json();
-        if (data.status === 'completed') { resolve(data); return; }
+        if (data.status === 'completed') { data.summary = summaryFromResult(data); resolve(data); return; }
         if (data.status === 'error') { reject(new Error(data.error || 'AssemblyAI reported an error.')); return; }
         const mins = Math.floor((Date.now() - started) / 60000);
         setStep(1, 'Transcribing… (' + (mins > 0 ? mins + ' min so far' : 'just started') +
